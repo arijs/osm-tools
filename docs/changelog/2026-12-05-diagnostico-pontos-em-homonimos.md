@@ -7,9 +7,22 @@ Itens 1 (diagnóstico) e 2 (medir sem tocar em produção); os itens 3 e 4 aguar
 
 ## Resultado do diagnóstico
 
-**O que está em produção não veio do join5.** Os pontos dos exemplos de SP batem, até a 7ª casa,
-com `G:\dne-geo-br` (join de 02/08) e com `G:\dne-geo-conectores-fuzzy` (07/08). No join5 os dez
-`log_nu` estão `ambiguo`:
+**Produção tem uma carga do join5 interrompida em MG.** Cruzei os 858.647 pontos originais de
+produção (`dne_idx_logradouro` com ponto + `dne_ponto_descartado_20261205` +
+`dne_ponto_longe_da_sede_20261205`, lidos por SELECT) com todos os joins em G:, por `log_nu` e
+coordenada exata:
+
+| UFs | de onde vem o ponto de produção |
+|---|---|
+| AC, AL, AM, AP, BA, CE, DF | join5, 100%: o número de linhas com ponto é exatamente o de `ok` do join5 (carga com `--zerar-nao-ok`) |
+| ES, GO, MA, MG | todos os `ok` do join5 e, a mais, 2.597 / 5.461 / 1.456 / 8.445 linhas que no join5 são `ambiguo` ou `sem_nome_osm` e ficaram com o ponto de uma carga anterior (sem zeragem) |
+| MS, MT, PA, PB, PE, PI, PR, RN, RO, RR, RS, SC, SE, TO | `G:\dne-geo-br` (join de 02/08), 100% |
+| RJ | `G:\dne-geo-rj-join3` (21/08), 100% |
+| SP | `G:\dne-geo-br-join4` (27/08), 98% |
+
+Só 1.055 pontos não batem com join nenhum, então o enricher legado por nome é desprezível. A carga
+seguiu a ordem alfabética das UFs e parou depois de MG. Os exemplos de SP vieram de uma carga mais
+antiga que a do join4 e coincidem com `G:\dne-geo-br`. No join5 os dez `log_nu` estão `ambiguo`:
 
 | log_nu | rua | produção / 02/08 | join5 |
 |---|---|---|---|
@@ -18,12 +31,9 @@ com `G:\dne-geo-br` (join de 02/08) e com `G:\dne-geo-conectores-fuzzy` (07/08).
 | 619563…619567 | Barão de Jaceguai | -23,5217 / -46,1926 (Mogi) | `ambiguo` |
 | 575778 | Abigail | -21,5910 / -46,8938 | `ambiguo` |
 
-O perfil por UF também é o do join de 02/08. Medido com `scripts/medir-join.js`, a coluna `longe_setor`
-dá PA 6.766 (produção 6.727), TO 2.042 (2.032), RS 3.965 (3.940) e MT 3.770 (3.718). As porcentagens
-do prompt também batem: PA 6.727/10.872 `ok` = 62%, TO 2.032/3.850 = 53%, PE 4.581/9.743 = 47%. SP,
-RJ, MG e GO ficam abaixo do join de 02/08 em produção, o que indica outra carga mais recente nessas UFs
-(sudeste, mg-join, rj-join3). Isso só se confirma com o CSV das tabelas de descarte. O changelog
-`2026-09-19-osm-dne-recarregar.md` do ddsoft-online diz que a carga do join5 "ainda não foi rodada".
+O critério de setor de produção, refeito pelo `scripts/medir-join.js` sobre o join de 02/08, dá os
+mesmos números da limpeza: PA 6.726 (produção 6.727), PE 4.588 (4.581), TO 2.040 (2.032), RS 3.946
+(3.940), MT 3.720 (3.718), e SC, PB, MS, RO, SE e RR exatamente iguais.
 
 ### Causa de cada tipo de erro
 
@@ -93,46 +103,65 @@ RJ, MG e GO ficam abaixo do join de 02/08 em produção, o que indica outra carg
 ## Medição (item 2) — `scripts/medir-join.js`
 
 ```
-node scripts/medir-join.js --dir=G:\dne-geo-br-join5 --out=medir.json --lista=marcadas.tsv
+node scripts/medir-join.js --dir=G:\dne-geo-br-join5 --dne=D:\dev\ddsoft\ddsoft-online\_ignore\Delimitado `
+  --out=medir.json --lista=marcadas.tsv
 ```
 
-Lê os `DNE_GEO_LOGRADOURO_{UF}.TXT` e conta, entre as linhas `ok`: fora do polígono (e a mais de 2 e
-5 km da divisa); a mais de 60 km do centróide do IBGE; a mais de 15 km do aglomerado principal do
-setor de CEP (a célula de ~5 km mais cheia, recentrada); e pontos repetidos. `--lista` grava as
-linhas marcadas, para cruzar com as tabelas de descarte. O centróide vem de `mun-centro.json` (os
-5.570 municípios, API de malhas do IBGE), o mesmo ponto da sede em `locais`.
+Lê os `DNE_GEO_LOGRADOURO_{UF}.TXT` e conta, entre as linhas `ok`:
+- fora do polígono do município, e a mais de 2 e de 5 km da divisa;
+- os dois critérios da limpeza de produção: a mais de 15 km do centro do setor de CEP (célula de
+  0,1° mais cheia, com pelo menos 2 ruas) e a mais de 60 km da sede, só na localidade que é o próprio
+  município;
+- pontos repetidos.
 
-| join | ok | fora | fora >2 km | fora >5 km | longe da sede | longe da sede **e** fora | longe do setor |
+`--lista` grava as linhas marcadas, para cruzar com as tabelas de descarte. A sede vem de
+`mun-centro.json`: a base kelvins (coordenadas do IBGE), idêntica, município a município, a
+`ibge_municipio_sede_20261205` de produção.
+
+| join | ok | fora | fora >2 km | fora >5 km | longe da sede | longe do setor | qualquer um |
 |---|---|---|---|---|---|---|---|
-| 02/08 `dne-geo-br` | 777.574 | 123.890 | 112.760 | 106.976 | 107.541 | 87.797 | 104.774 |
-| 27/08 `dne-geo-br-join4` | 887.063 | 32.274 | 21.105 | 16.524 | 24.488 | 743 | 20.815 |
-| 19/09 `dne-geo-br-join5` | 872.516 | 21.853 | 11.457 | 8.636 | 23.981 | 339 | 11.114 |
+| 19/09 `dne-geo-br-join5` | 872.516 | 21.853 | 11.457 | 8.636 | 198 | 12.143 | 16.999 |
 
-Por UF no join5 (fora >2 km / longe do setor): GO 2.663/1.038, SP 1.462/1.526, RJ 1.198/2.057,
-MG 997/1.004, PE 805/508, RS 788/712, BA 562/610, ES 545/474, PA 451/379, CE 436/306, SE 282/193,
-MA 281/190, AL 261/232, RN 163/108, MT 128/46, TO 83/91, PB 58/47, PR 55/36…
+Os outros joins, medidos na 1ª versão do script (setor em célula de ~5 km, sede = centróide do
+polígono), tinham fora >2 km = 112.760 (02/08) e 21.105 (27/08, join4).
 
-**Cuidado com "longe da sede".** O centróide do IBGE de município grande fica longe da cidade. Campo
-Grande tem 5.096 linhas `ok` a mais de 60 km dele e nenhuma fora do polígono; o mesmo vale para Porto
-Velho, Rio Branco, Manaus, Macapá, Altamira (408 km em média), Santarém, Marabá, Barreiras, Três
-Lagoas e Vilhena. Por isso a coluna "longe da sede" do join5 (23.981) é quase toda rua certa, e
-"longe da sede **e** fora" dá 339. Simulando a 2ª limpeza de produção (longe da sede e não do setor)
-sobre o join de 02/08: PE 1.870, RS 415, TO 309 e PR 204, perto dos 2.153 / 493 / 341 / 215 de
-produção; MS 5.761, RO 4.279, AC 2.090 e AM 2.686 seriam ruas **dentro** do polígono. Vale conferir
-se `dne_ponto_longe_da_sede_20261205` tem linhas dessas cidades: se tiver, são pontos certos que
-saíram.
+Por UF no join5 (fora >2 km / longe do setor): GO 2.663/1.073, RJ 1.198/2.287, SP 1.462/1.622,
+DF 0/1.338, MG 997/1.089, PE 805/524, RS 788/713, BA 562/702, ES 545/495, PA 451/469, CE 436/309,
+SE 282/206, MA 281/225, AL 261/222, PI 13/199, RN 163/114, SC 85/149, MT 128/55, TO 83/97…
+
+Uma primeira versão deste script usava como sede o centróide do polígono do IBGE. Em Campo Grande,
+Porto Velho ou Altamira esse ponto fica a 60–400 km da cidade, e o script marcava milhares de ruas
+certas. A limpeza de produção usou a sede de fato e não tem esse problema (MS teve 7 descartes).
+
+### Os descartes de produção contra o join5
+
+Dos 68.650 pontos descartados (63.140 por setor + 5.510 longe da sede):
+
+| no join5 | linhas | |
+|---|---|---|
+| sem `ok` | 32.553 | não voltam |
+| `ok` com **outro** ponto | 26.014 | ponto novo (Recife e Belém de volta); 1.026 deles fora do polígono por mais de 2 km |
+| `ok` com o **mesmo** ponto | 10.083 | 5.087 fora do polígono por mais de 2 km e 4.996 dentro dele (DF 1.339, RJ 997, SP 645, GO 433, MG 339, BA 314…) |
+
+O polígono sozinho não basta: os 4.996 de dentro são homônimos na mesma cidade, que só o critério de
+setor pega. Aplicando os três filtros à saída do join5 (fora >2 km, setor >15 km, sede >60 km),
+9.415 dos 10.083 ficam de fora. Os 668 restantes (TO 173, GO 170, PI 73, RJ 70, PR 56, SP 54…) estão,
+no join5, dentro do município e perto do centro do próprio setor. Em produção, o centro desses setores
+foi calculado com os pontos contaminados, então são provavelmente pontos **certos** que a limpeza tirou.
 
 ## Como foi testado
 
-- `node --test test/medir-join.test.js test/mun-poly.test.js`: 15/15.
+- `node --test test/medir-join.test.js test/mun-poly.test.js`: verdes.
+- Cruzamento com produção: SELECT nas duas tabelas de descarte, em `dne_idx_logradouro` e em
+  `ibge_municipio_sede_20261205` (somente leitura, autorizado pelo Rafael).
 - Medição rodada em quatro joins (02/08, 07/08 só SP, 27/08, 19/09) e no join atual sobre o extract
   antigo do PE (pasta temporária, nada gravado em G:).
 
 ## Testes criados/alterados
 
-- `test/medir-join.test.js` (novo): centróide do IBGE sem a ilha de Vitória; Rua A de SP em BH
-  marcada nos três critérios; Campo Grande longe do centróide mas dentro do polígono; aglomerado
-  principal ignora o intruso de Petrolina.
+- `test/medir-join.test.js` (novo): a sede (não o centróide do polígono) de Vitória e Campo Grande;
+  Rua A de SP em BH marcada nos três critérios; longe da sede só conta na localidade-município;
+  centro do setor pela célula de 0,1° mais cheia, ignorando o intruso de Petrolina.
 
 ## Arquivos
 

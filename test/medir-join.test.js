@@ -11,10 +11,13 @@ var CAMPO_GRANDE = '5002704';
 
 test.beforeEach(function () { mun.usarArquivo(null); });
 
-test('centroDoMunicipio: centróide do IBGE, sem a ilha oceânica de Vitória', function () {
+test('centroDoMunicipio: a sede, não o centróide do polígono', function () {
 	var vit = mun.centroDoMunicipio(VITORIA);
-	// o polígono de Vitória inclui Trindade (lng ≈ -29); o centróide do IBGE não
+	// o polígono de Vitória inclui Trindade (lng ≈ -29); a sede não
 	assert.ok(vit.lng < -40 && vit.lng > -40.5, 'lng de Vitória: ' + vit.lng);
+	// o centróide do polígono de Campo Grande fica ~65 km a SE; a sede é a cidade
+	var cg = mun.centroDoMunicipio(CAMPO_GRANDE);
+	assert.ok(Math.abs(cg.lat + 20.45) < 0.05 && Math.abs(cg.lng + 54.62) < 0.05, JSON.stringify(cg));
 	assert.equal(mun.centroDoMunicipio('0000000'), null);
 });
 
@@ -38,23 +41,24 @@ test('medirLinhas: rua de SP em BH sai fora do polígono, longe da sede e do set
 	assert.deepEqual(r.marcadas.map(function (m) { return m[0]; }), ['986930']);
 });
 
-test('medirLinhas: Campo Grande dentro do polígono é longe do centróide, mas não "fora"', function () {
-	// o centróide do IBGE de Campo Grande fica a ~65 km da cidade
-	var r = medir.medirLinhas([{
-		log_nu: '1', uf: 'MS', loc_nu: '1', cidade: 'Campo Grande', ibge: CAMPO_GRANDE,
-		cep: '79002000', nome: 'Rua 14 de Julho', lat: -20.4627, lng: -54.6156, regra: 'exato'
-	}], { sedeKm: 60, setorKm: 15 });
-	assert.equal(r.totais.fora, 0);
-	assert.equal(r.totais.longe_sede, 1);
-	assert.equal(r.totais.longe_sede_e_fora, 0);
+test('medirLinhas: longe da sede só conta na localidade que é o próprio município', function () {
+	var distrito = {
+		log_nu: '1', uf: 'MS', loc_nu: '99', cidade: 'Distrito', ibge: CAMPO_GRANDE,
+		cep: '79000000', nome: 'Rua X', lat: -21.2, lng: -54.0, regra: 'exato'
+	};
+	var semDne = medir.medirLinhas([Object.assign({}, distrito)], { sedeKm: 60, setorKm: 15 });
+	assert.equal(semDne.totais.longe_sede, 1);
+	var comDne = medir.medirLinhas([Object.assign({}, distrito)],
+		{ sedeKm: 60, setorKm: 15, municipios: new Set(['1']) });
+	assert.equal(comDne.totais.longe_sede, 0, 'distrito fica de fora, como em produção');
 });
 
-test('centroPrincipal: o aglomerado da maioria, não a média puxada pelo intruso', function () {
+test('centroPrincipal: a célula de 0,1° mais cheia, como na limpeza de produção', function () {
 	var pts = [
 		{ lat: -8.05, lng: -34.90 }, { lat: -8.06, lng: -34.91 }, { lat: -8.04, lng: -34.89 },
 		{ lat: -9.39, lng: -40.50 } // Petrolina
 	];
-	var c = medir.centroPrincipal(pts, 15);
+	var c = medir.centroPrincipal(pts);
 	assert.ok(Math.abs(c.lat + 8.05) < 0.02 && Math.abs(c.lng + 34.90) < 0.02, JSON.stringify(c));
-	assert.equal(medir.centroPrincipal(pts.slice(0, 2), 15), null, 'menos de 3 pontos: sem principal');
+	assert.equal(medir.centroPrincipal([pts[0], pts[3]]), null, 'sem célula de 2 ruas: sem centro');
 });

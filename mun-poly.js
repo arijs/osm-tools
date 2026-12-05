@@ -238,9 +238,10 @@ function distanciaDaBordaKm(ibge, lat, lng) {
 var centros = null;
 
 /**
- * Centróide oficial do IBGE (`mun-centro.json`, os 5.570 municípios) — o mesmo
- * ponto gravado como sede em `locais` no ddsoft-online. Calcular do polígono
- * daria outro ponto onde há ilha oceânica (Vitória tem Trindade).
+ * Sede do município (`mun-centro.json`, 5.571 municípios, base kelvins com as
+ * coordenadas do IBGE) — a mesma de `ibge_municipio_sede_20261205` e de `locais`
+ * no ddsoft-online. Não é o centróide do polígono: o de Campo Grande, Porto Velho
+ * ou Altamira fica a 60–400 km da cidade.
  * @param {string|number} ibge
  * @returns {{lat:number,lng:number}|null}
  */

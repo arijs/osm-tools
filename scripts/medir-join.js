@@ -4,12 +4,15 @@
  * Mede um DNE_GEO_LOGRADOURO_{UF}.TXT já gerado, sem tocar em banco: quantas
  * linhas `ok` caem
  *   - fora do polígono do próprio município (mun-poly.json), com a distância da divisa;
- *   - a mais de N km (60) do centro do município (centróide do polígono IBGE);
- *   - a mais de M km (15) do aglomerado principal do próprio setor de CEP (5 dígitos).
+ *   - a mais de N km (60) da sede do município (mun-centro.json), só nas localidades que
+ *     são o próprio município (com --dne; distrito de município enorme fica longe da sede);
+ *   - a mais de M km (15) do centro do próprio setor de CEP (5 dígitos).
+ * Os dois últimos são os critérios da limpeza de produção de 05/12/2026
+ * (ddsoft-online, docs/changelog/2026-12-05-limpeza-dos-pontos-do-dne.md).
  * E quantos pontos se repetem em log_nu diferentes do mesmo município.
  *
  * Uso:
- *   node scripts/medir-join.js --dir=G:\dne-geo-br-join5 [--uf=PE,PA] [--out=ARQ.json]
+ *   node scripts/medir-join.js --dir=G:\dne-geo-br-join5 [--dne=DIR] [--uf=PE,PA] [--out=ARQ.json]
  *     [--sede-km=60] [--setor-km=15] [--lista=ARQ.tsv]
  *
  * --lista grava um TSV com cada linha marcada (log_nu, uf, loc_nu, cep, nome,
@@ -27,31 +30,36 @@ var UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS
 	'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO'];
 
 /**
- * Aglomerado principal de um conjunto de pontos: a célula de ~5 km mais cheia,
- * e o centro dos pontos a até `raioKm` dela (uma iteração de recentragem).
- * ponytail: heurística de moda espacial; um setor dividido meio a meio entre duas
- * cidades escolhe uma delas — com <3 pontos não há "principal" e nada é marcado.
+ * Centro do setor como na limpeza de produção: células de 0,1° (ROUND(lat,1),
+ * ROUND(lng,1)), a mais cheia com pelo menos 2 ruas, e a média dela. Sem célula
+ * de 2 ruas, `null` (nada é marcado).
  */
-function centroPrincipal(pts, raioKm) {
-	if (pts.length < 3) return null;
-	var cel = new Map(), melhor = null, n = 0;
+function centroPrincipal(pts) {
+	var cel = new Map(), melhor = null;
 	for (var i = 0; i < pts.length; i++) {
-		var k = Math.floor(pts[i].lat / 0.05) + ',' + Math.floor(pts[i].lng / 0.05);
-		var c = (cel.get(k) || 0) + 1;
-		cel.set(k, c);
-		if (c > n) { n = c; melhor = pts[i]; }
+		var k = round1(pts[i].lat) + ',' + round1(pts[i].lng);
+		var c = cel.get(k);
+		if (!c) cel.set(k, c = { n: 0, sLat: 0, sLng: 0 });
+		c.n++; c.sLat += pts[i].lat; c.sLng += pts[i].lng;
+		if (!melhor || c.n > melhor.n) melhor = c;
 	}
-	var c0 = { lat: melhor.lat, lng: melhor.lng };
-	for (var it = 0; it < 2; it++) {
-		var sLat = 0, sLng = 0, m = 0;
-		for (var j = 0; j < pts.length; j++) {
-			if (geo.distKm(c0.lat, c0.lng, pts[j].lat, pts[j].lng) > raioKm) continue;
-			sLat += pts[j].lat; sLng += pts[j].lng; m++;
-		}
-		if (!m) break;
-		c0 = { lat: sLat / m, lng: sLng / m };
-	}
-	return c0;
+	if (!melhor || melhor.n < 2) return null;
+	return { lat: melhor.sLat / melhor.n, lng: melhor.sLng / melhor.n };
+}
+
+/** ROUND(x, 1) do MySQL: metade para longe do zero. */
+function round1(v) {
+	return Math.sign(v) * Math.round(Math.abs(v) * 10) / 10;
+}
+
+/** loc_nu que são o próprio município (LOG_LOCALIDADE com código IBGE preenchido). */
+function municipiosDoDne(dneDir) {
+	var set = new Set();
+	fs.readFileSync(path.join(dneDir, 'LOG_LOCALIDADE.TXT'), 'latin1').split(/\r?\n/).forEach(function (l) {
+		var p = l.split('@');
+		if (p[8]) set.add(p[0]);
+	});
+	return set;
 }
 
 function lerUf(file) {
@@ -80,7 +88,7 @@ function medirLinhas(rows, opts) {
 		if (a) a.push(r); else porSetor.set(k, [r]);
 	});
 	porSetor.forEach(function (pts) {
-		var c = centroPrincipal(pts, setorKm);
+		var c = centroPrincipal(pts);
 		pts.forEach(function (r) { r.kmSetor = c ? geo.distKm(c.lat, c.lng, r.lat, r.lng) : 0; });
 	});
 	var ponto = new Map();
@@ -107,11 +115,9 @@ function medirLinhas(rows, opts) {
 		}
 		var cen = mun.centroDoMunicipio(r.ibge);
 		var kmSede = cen ? geo.distKm(cen.lat, cen.lng, r.lat, r.lng) : 0;
-		var longeSede = kmSede > sedeKm;
+		var longeSede = kmSede > sedeKm && (!opts.municipios || opts.municipios.has(r.loc_nu));
 		var longeSetor = r.kmSetor > setorKm;
 		if (longeSede) t.longe_sede++;
-		// O centróide do IBGE de Altamira/Campo Grande/Porto Velho fica a 60–400 km
-		// da cidade: "longe da sede" sozinho marca rua certa. Com o polígono, não.
 		if (longeSede && dentro === false) t.longe_sede_e_fora++;
 		if (longeSetor) t.longe_setor++;
 		if (ponto.get(r.loc_nu + '|' + r.lat + '|' + r.lng) > 1) t.ponto_repetido++;
@@ -143,9 +149,10 @@ function medirLinhas(rows, opts) {
 }
 
 function parseCli(argv) {
-	var o = { dir: null, ufs: UFS, out: null, lista: null, sedeKm: 60, setorKm: 15 };
+	var o = { dir: null, dne: null, ufs: UFS, out: null, lista: null, sedeKm: 60, setorKm: 15 };
 	argv.forEach(function (a) {
 		if (a.indexOf('--dir=') === 0) o.dir = a.slice(6);
+		else if (a.indexOf('--dne=') === 0) o.dne = a.slice(6);
 		else if (a.indexOf('--uf=') === 0) o.ufs = a.slice(5).toUpperCase().split(',');
 		else if (a.indexOf('--out=') === 0) o.out = a.slice(6);
 		else if (a.indexOf('--lista=') === 0) o.lista = a.slice(8);
@@ -158,6 +165,7 @@ function parseCli(argv) {
 async function main() {
 	var o = parseCli(process.argv.slice(2));
 	if (!o.dir) { process.stderr.write('uso: node scripts/medir-join.js --dir=DIR [--uf=..]\n'); process.exit(1); }
+	if (o.dne) o.municipios = municipiosDoDne(o.dne);
 	var saida = { dir: o.dir, sede_km: o.sedeKm, setor_km: o.setorKm, ufs: {} };
 	var lista = o.lista ? fs.createWriteStream(o.lista, 'utf8') : null;
 	if (lista) lista.write('log_nu\tuf\tloc_nu\tcep\tnome\tlat\tlng\tkm_fora\tkm_sede\tkm_setor\tregra\n');
