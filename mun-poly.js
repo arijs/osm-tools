@@ -235,9 +235,25 @@ function distanciaDaBordaKm(ibge, lat, lng) {
 	return distanciaKm(shape, lng, lat);
 }
 
+var centros = null;
+
+/**
+ * Centróide oficial do IBGE (`mun-centro.json`, os 5.570 municípios) — o mesmo
+ * ponto gravado como sede em `locais` no ddsoft-online. Calcular do polígono
+ * daria outro ponto onde há ilha oceânica (Vitória tem Trindade).
+ * @param {string|number} ibge
+ * @returns {{lat:number,lng:number}|null}
+ */
+function centroDoMunicipio(ibge) {
+	if (!centros) centros = require('./mun-centro.json').municipios;
+	var c = centros[String(ibge || '')];
+	return c ? { lat: c[0], lng: c[1] } : null;
+}
+
 module.exports = {
 	dentroDoMunicipio: dentroDoMunicipio,
 	distanciaDaBordaKm: distanciaDaBordaKm,
+	centroDoMunicipio: centroDoMunicipio,
 	disponivel: disponivel,
 	meta: meta,
 	usarArquivo: usarArquivo,
