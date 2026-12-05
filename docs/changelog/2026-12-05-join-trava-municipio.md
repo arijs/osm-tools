@@ -32,7 +32,7 @@ Outros:
 - `geo-cluster.js`: `centroDoSetor(pts)`, usado pela 5h e pelo `medir-join`.
 - `mun-poly.js`: `centroDoMunicipio(ibge)`, a sede de `mun-centro.json`.
 - `scripts/sql-pontos-join.js` (novo): gera um `.sql.gz` com os pontos `ok` (e os centróides de bairro)
-  em tabelas de apoio, para a carga em produção pelo phpMyAdmin. O `osm:dne:enrich-geo` faz um UPDATE
+  em tabelas de apoio, para a carga em produção por SQL, no cliente mariadb ligado ao banco. O `osm:dne:enrich-geo` faz um UPDATE
   por linha (~160 ms no Homehost), e a carga do join5 parou em MG por isso.
 - **Mesmo ponto em vários CEPs:** não virou regra. No join5 há 336 mil linhas `ok` com ponto repetido,
   quase todas faixas de numeração da mesma rua. Os dois exemplos errados do prompt (Airton Sena,

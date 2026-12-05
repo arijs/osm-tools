@@ -3,7 +3,7 @@
 /**
  * Gera um .sql.gz com os pontos `ok` de um join (DNE_GEO_LOGRADOURO_{UF}) e os
  * centróides de bairro (DNE_GEO_BAIRRO_{UF}) em tabelas de apoio, para a carga
- * em produção pelo phpMyAdmin (importar o arquivo; depois `UPDATE … JOIN`).
+ * em produção pelo cliente mariadb (importar o arquivo; depois `UPDATE … JOIN`).
  *
  * Por que não o `osm:dne:enrich-geo` direto em produção: é um UPDATE por linha,
  * ~160 ms cada no Homehost; a carga do join5 parou em MG.
