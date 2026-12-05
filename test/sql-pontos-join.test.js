@@ -29,6 +29,7 @@ test('sql-pontos-join: só as linhas ok, com bairro, em lotes', function (t) {
 	assert.equal(r.bairros, 1);
 	assert.match(r.sql, /CREATE TABLE `dne_ponto_teste`/);
 	assert.match(r.sql, /CREATE TABLE `dne_bairro_ponto_teste`/);
+	assert.match(r.sql, /COLLATE=utf8mb4_unicode_ci/, 'mesma collation das tabelas do DNE, ou o JOIN por ufe_sg falha');
 	assert.match(r.sql, /\(1,'ZZ',-23\.5,-46\.6,-23\.5,-23\.5,-46\.6,-46\.6\)/);
 	assert.doesNotMatch(r.sql, /\(2,'ZZ'/, 'ambiguo fica de fora');
 	assert.equal(r.sql.match(/INSERT INTO `dne_ponto_teste`/g).length, 2, 'lote de 1 linha');

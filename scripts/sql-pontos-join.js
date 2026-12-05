@@ -66,7 +66,8 @@ function tabela(nome, chave) {
 		'  `lat_min` double NOT NULL, `lat_max` double NOT NULL,\n' +
 		'  `lng_min` double NOT NULL, `lng_max` double NOT NULL,\n' +
 		'  KEY `ufe_sg` (`ufe_sg`)\n' +
-		') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;\n';
+		// Mesma collation das tabelas do DNE: com a padrão do servidor o JOIN por ufe_sg falha.
+		') ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;\n';
 }
 
 function inserts(nome, chave, rows, lote) {
