@@ -454,8 +454,8 @@ function setupNeuchatelDirs() {
 	fs.mkdirSync(osm);
 
 	var loc = [
-		'1@ZZ@Sao Paulo@@1@M@@S Paulo@3550308',
-		'3@ZZ@Sao Bernardo@@1@M@@S Bernardo@3548708'
+		'1@ZZ@Sao Paulo@@1@M@@S Paulo@9550308',
+		'3@ZZ@Sao Bernardo@@1@M@@S Bernardo@9548708'
 	].join('\n');
 	fs.writeFileSync(path.join(dne, 'LOG_LOCALIDADE.TXT'), Buffer.from(loc, 'latin1'));
 
@@ -568,7 +568,7 @@ function setupPinheirosDirs() {
 	fs.mkdirSync(dne);
 	fs.mkdirSync(osm);
 
-	var loc = ['1@ZZ@Sao Paulo@@1@M@@S Paulo@3550308'].join('\n');
+	var loc = ['1@ZZ@Sao Paulo@@1@M@@S Paulo@9550308'].join('\n');
 	fs.writeFileSync(path.join(dne, 'LOG_LOCALIDADE.TXT'), Buffer.from(loc, 'latin1'));
 
 	var bai = [
@@ -649,7 +649,7 @@ function setupTaipasDirs() {
 	fs.mkdirSync(dne);
 	fs.mkdirSync(osm);
 
-	var loc = ['1@ZZ@Sao Paulo@@1@M@@S Paulo@3550308'].join('\n');
+	var loc = ['1@ZZ@Sao Paulo@@1@M@@S Paulo@9550308'].join('\n');
 	fs.writeFileSync(path.join(dne, 'LOG_LOCALIDADE.TXT'), Buffer.from(loc, 'latin1'));
 
 	var bai = [
@@ -934,7 +934,7 @@ test('dne-geo-join: validação por polígono conta as ok fora do município', a
 	});
 	var rel = await join.run({
 		dneDir: d.dne, osmDir: d.osm, outDir: d.out, uf: 'ZZ', quiet: true,
-		munPoly: malha
+		munPoly: malha, semFiltroPoligono: true
 	});
 
 	var v = rel.validacao_poligono;
@@ -967,7 +967,7 @@ test('dne-geo-join: município fora do recorte da malha é "não sei", não "for
 	var malha = escreverMalha(d.base, { '7654321': [quadrado(LONGE_LAT, LONGE_LNG, 0.005)] });
 	var rel = await join.run({
 		dneDir: d.dne, osmDir: d.osm, outDir: d.out, uf: 'ZZ', quiet: true,
-		munPoly: malha
+		munPoly: malha, semFiltroPoligono: true
 	});
 	var v = rel.validacao_poligono;
 	assert.equal(v.sem_poligono, v.ok - 1, 'só Cidade C tinha polígono');
@@ -1020,7 +1020,7 @@ test('dne-geo-join: --validacao-exemplos limita a amostra', async function (t) {
 	var malha = escreverMalha(d.base, { '1234567': [quadrado(LONGE_LAT, LONGE_LNG, 0.005)] });
 	var rel = await join.run({
 		dneDir: d.dne, osmDir: d.osm, outDir: d.out, uf: 'ZZ', quiet: true,
-		munPoly: malha, validacaoExemplos: 3
+		munPoly: malha, validacaoExemplos: 3, semFiltroPoligono: true
 	});
 	var v = rel.validacao_poligono;
 	assert.ok(v.fora > 3, 'há mais fora que a amostra: ' + v.fora);
@@ -1038,4 +1038,183 @@ test('faixaBorda: as fronteiras de 1, 5 e 25 km', function () {
 	assert.equal(join.faixaBorda(25), 'de_5_a_25km');
 	assert.equal(join.faixaBorda(25.001), 'mais_de_25km');
 	assert.equal(join.faixaBorda(1e9), 'mais_de_25km');
+});
+
+// ------------------------------- filtro do polígono e guardas de setor e sede
+// Casos reais da limpeza de produção de 05/12/2026, com a malha e as sedes do
+// repositório (mun-poly.json, mun-centro.json).
+
+var SAO_PAULO = '3550308';
+var RECIFE = '2611606';
+var BH = { lat: -19.9275088, lng: -44.0916216 };
+var PETROLINA = { lat: -9.39, lng: -40.50 };
+
+/**
+ * Fixture livre: `loc` e `log` em linhas do DNE (sem UF fixa: tudo vai para ZZ),
+ * `ways` como [id, nome, lat, lng].
+ */
+function montar(loc, log, ways) {
+	var base = fs.mkdtempSync(path.join(os.tmpdir(), 'dne-geo-poly-'));
+	var dne = path.join(base, 'dne'), osm = path.join(base, 'osm'), out = path.join(base, 'out');
+	fs.mkdirSync(dne);
+	fs.mkdirSync(osm);
+	fs.writeFileSync(path.join(dne, 'LOG_LOCALIDADE.TXT'), Buffer.from(loc.join('\n'), 'latin1'));
+	fs.writeFileSync(path.join(dne, 'LOG_BAIRRO.TXT'),
+		Buffer.from(['10@ZZ@1@Centro@Ctr', '11@ZZ@1@Outro@Out', '12@ZZ@2@Distrito@Dst'].join('\n'), 'latin1'));
+	fs.writeFileSync(path.join(dne, 'LOG_LOGRADOURO_ZZ.TXT'), Buffer.from(log.join('\n'), 'latin1'));
+	fs.writeFileSync(path.join(osm, 'OSM_LOGRADOURO_ZZ.TXT'), ways.map(function (w) {
+		return osmRow(w[0], w[1], w[1].toLowerCase(), 'residential', w[2], w[3]);
+	}).join('\n'), 'utf8');
+	return { base: base, dne: dne, osm: osm, out: out };
+}
+
+function rodar(d, extra) {
+	return join.run(Object.assign({ dneDir: d.dne, osmDir: d.osm, outDir: d.out, uf: 'ZZ', quiet: true }, extra || {}));
+}
+
+/** Capital paulista com três âncoras no Jardim Marajoara e o que vier em `log`/`ways`. */
+function capitalPaulista(log, ways) {
+	return montar(['1@ZZ@Sao Paulo@@1@M@@S Paulo@' + SAO_PAULO], [
+		'1@ZZ@1@10@@Estoril@@04773090@Rua@S@R Estoril',
+		'2@ZZ@1@10@@Marajoara Um@@04773091@Rua@S@R Marajoara Um',
+		'3@ZZ@1@10@@Marajoara Dois@@04773092@Rua@S@R Marajoara Dois'
+	].concat(log), [
+		[1, 'Rua Estoril', -23.6650, -46.6950],
+		[2, 'Rua Marajoara Um', -23.6660, -46.6960],
+		[3, 'Rua Marajoara Dois', -23.6640, -46.6940]
+	].concat(ways));
+}
+
+test('filtro do polígono: Rua A da capital paulista não casa com a Rua A de BH', async function (t) {
+	// 986930 Rua A, 04877265: em produção estava em -19,93 / -44,09. A âncora
+	// "Contorno Unica" (só existe em BH no OSM) é o que levava BH para a pegada.
+	var d = capitalPaulista([
+		'986930@ZZ@1@11@@A@@04877265@Rua@S@R A',
+		'5@ZZ@1@11@@Contorno Unica@@04877266@Rua@S@R Contorno Unica'
+	], [
+		[10, 'Rua A', BH.lat, BH.lng],
+		[11, 'Rua Contorno Unica', BH.lat + 0.001, BH.lng + 0.001]
+	]);
+	t.after(function () { fs.rmSync(d.base, { recursive: true, force: true }); });
+
+	var rel = await rodar(d);
+	var row = readOut(d.out, 'ZZ');
+	assert.equal(row['986930'][20], 'ambiguo');
+	assert.equal(row['986930'][14], '', 'sem ponto');
+	assert.equal(row['5'][20], 'ambiguo');
+	assert.equal(rel.ambiguo_por_motivo.fora_do_municipio, 2);
+	assert.equal(rel.filtro_poligono.ancoras_fora, 2, 'as duas de BH (Rua A também é nome único) não montam pegada');
+	assert.equal(row['1'][20], 'ok', 'a rua da própria cidade continua casando');
+	assert.equal(rel.validacao_poligono.fora, 0);
+});
+
+test('filtro do polígono: as duas Airton Sena da capital não herdam o ponto de BH', async function (t) {
+	// 624819 (Zona Norte) e 734654 (Zona Leste): duas ruas, o único cluster
+	// com esse nome no arquivo era o de BH, e as duas o herdavam.
+	var d = capitalPaulista([
+		'624819@ZZ@1@10@@Airton Sena@@02364015@Rua@S@R Airton Sena',
+		'734654@ZZ@1@11@@Airton Sena@@08342000@Rua@S@R Airton Sena'
+	], [[20, 'Rua Airton Sena', -19.9325721, -44.0991187]]);
+	t.after(function () { fs.rmSync(d.base, { recursive: true, force: true }); });
+
+	await rodar(d);
+	var row = readOut(d.out, 'ZZ');
+	assert.equal(row['624819'][20], 'ambiguo');
+	assert.equal(row['734654'][20], 'ambiguo');
+});
+
+/** Recife sem as próprias ways (o extract antigo as pôs na PB): só homônimos em Petrolina. */
+function recifeSemWays() {
+	var loc = ['1@ZZ@Recife@@1@M@@Recife@' + RECIFE, '2@ZZ@Distrito de Recife@@1@D@1@Dist@'];
+	var nomes = ['Sol', 'Aurora', 'Imperial', 'Princesa Isabel'];
+	var log = nomes.map(function (n, i) {
+		return (50 + i) + '@ZZ@1@10@@' + n + '@@5001000' + i + '@Rua@S@R ' + n;
+	});
+	var ways = nomes.map(function (n, i) {
+		return [50 + i, 'Rua ' + n, PETROLINA.lat + i * 0.001, PETROLINA.lng + i * 0.001];
+	});
+	return montar(loc, log, ways);
+}
+
+test('filtro do polígono: Recife não casa com os homônimos do sertão', async function (t) {
+	var d = recifeSemWays();
+	t.after(function () { fs.rmSync(d.base, { recursive: true, force: true }); });
+
+	// o comportamento antigo: as âncoras do sertão montam a pegada de Recife lá,
+	// e as vizinhas do CEP estão tão erradas quanto a rua (a 5g não vê)
+	var antes = await rodar(d, { semFiltroPoligono: true, sedeKm: 0 });
+	assert.equal(antes.geo_status.ok, 4, 'sem o filtro, as 4 casam a ~630 km');
+
+	var depois = await rodar(d);
+	assert.equal(depois.geo_status.ok || 0, 0);
+	assert.equal(depois.ambiguo_por_motivo.fora_do_municipio, 4);
+	assert.equal(depois.filtro_poligono.ancoras_fora, 4);
+});
+
+test('guarda da sede: Recife no sertão sai sem ponto; o distrito não entra na regra', async function (t) {
+	var d = recifeSemWays();
+	// distrito com a mesma distância: fica de fora, como na limpeza de produção
+	fs.appendFileSync(path.join(d.dne, 'LOG_LOGRADOURO_ZZ.TXT'),
+		Buffer.from('\n60@ZZ@2@12@@Distrital@@56000000@Rua@S@R Distrital', 'latin1'));
+	fs.appendFileSync(path.join(d.osm, 'OSM_LOGRADOURO_ZZ.TXT'),
+		'\n' + osmRow(60, 'Rua Distrital', 'rua distrital', 'residential', PETROLINA.lat, PETROLINA.lng + 0.01));
+	t.after(function () { fs.rmSync(d.base, { recursive: true, force: true }); });
+
+	var rel = await rodar(d, { semFiltroPoligono: true });
+	var row = readOut(d.out, 'ZZ');
+	assert.equal(rel.revogados_longe_sede, 4);
+	assert.equal(row['50'][20], 'ambiguo');
+	assert.equal(row['60'][20], 'ok', 'distrito: a sede não vale');
+});
+
+test('filtro do polígono: via de divisa a menos de 2 km continua casando', async function (t) {
+	var d = setupDirs();
+	t.after(function () { fs.rmSync(d.base, { recursive: true, force: true }); });
+	// Cidade A num quadrado de ~110 m em volta de Alfa Unica; a Rua Comum de
+	// perto fica ~150 m para fora da divisa, e a de longe a 150 km
+	var malha = escreverMalha(d.base, {
+		'1234567': [quadrado(A_LAT, A_LNG, 0.001)],
+		'7654321': [quadrado(LONGE_LAT, LONGE_LNG, 0.005)]
+	});
+
+	await rodar(d, { munPoly: malha });
+	assert.equal(readOut(d.out, 'ZZ')['102'][20], 'ok', 'com a folga de 2 km');
+	assert.equal(readOut(d.out, 'ZZ')['102'][14], (A_LAT - 0.002).toFixed(7), 'o cluster de perto');
+
+	await rodar(d, { munPoly: malha, poligonoFolgaKm: 0 });
+	assert.equal(readOut(d.out, 'ZZ')['102'][20], 'ambiguo', 'sem folga, a divisa recusa');
+});
+
+test('guarda do setor: homônimo a 30 km do centro do setor perde o ponto', async function (t) {
+	// Município sem polígono nem sede (código fictício): só o setor decide.
+	// "Longe Setor" é âncora de si mesma (nome único), então passa pela pegada.
+	var d = montar(['1@ZZ@Cidade@@1@M@@Cid@9999991'], [
+		'1@ZZ@1@10@@Um@@11111001@Rua@S@R Um',
+		'2@ZZ@1@10@@Dois@@11111002@Rua@S@R Dois',
+		'3@ZZ@1@10@@Tres@@11111003@Rua@S@R Tres',
+		'4@ZZ@1@11@@Longe Setor@@11111050@Rua@S@R Longe Setor'
+	], [
+		[1, 'Rua Um', A_LAT, A_LNG],
+		[2, 'Rua Dois', A_LAT - 0.001, A_LNG],
+		[3, 'Rua Tres', A_LAT, A_LNG - 0.001],
+		[4, 'Rua Longe Setor', A_LAT - 0.27, A_LNG]
+	]);
+	t.after(function () { fs.rmSync(d.base, { recursive: true, force: true }); });
+
+	var sem = await rodar(d, { semMaxDistVizinho: true, setorKm: 0 });
+	assert.equal(sem.geo_status.ok, 4);
+
+	var com = await rodar(d, { semMaxDistVizinho: true });
+	var row = readOut(d.out, 'ZZ');
+	assert.equal(com.revogados_longe_setor, 1);
+	assert.equal(row['4'][20], 'ambiguo');
+	assert.equal(row['1'][20], 'ok');
+});
+
+test('dne-geo-join: parseCli lê as opções do filtro e das guardas', function () {
+	var o = join.parseCli(['--sem-filtro-poligono', '--poligono-folga-km=1.5', '--setor-km=20', '--sede-km=0']);
+	assert.equal(o.semFiltroPoligono, true);
+	assert.equal(o.poligonoFolgaKm, 1.5);
+	assert.equal(o.setorKm, 20);
+	assert.equal(o.sedeKm, 0);
 });

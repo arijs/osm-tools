@@ -4,6 +4,7 @@ var test = require('node:test');
 var assert = require('node:assert/strict');
 var mun = require('../mun-poly');
 var medir = require('../scripts/medir-join');
+var geo = require('../geo-cluster');
 
 var SAO_PAULO = '3550308';
 var VITORIA = '3205309';
@@ -53,12 +54,12 @@ test('medirLinhas: longe da sede só conta na localidade que é o próprio munic
 	assert.equal(comDne.totais.longe_sede, 0, 'distrito fica de fora, como em produção');
 });
 
-test('centroPrincipal: a célula de 0,1° mais cheia, como na limpeza de produção', function () {
+test('centroDoSetor: a célula de 0,1° mais cheia, como na limpeza de produção', function () {
 	var pts = [
 		{ lat: -8.05, lng: -34.90 }, { lat: -8.06, lng: -34.91 }, { lat: -8.04, lng: -34.89 },
 		{ lat: -9.39, lng: -40.50 } // Petrolina
 	];
-	var c = medir.centroPrincipal(pts);
+	var c = geo.centroDoSetor(pts);
 	assert.ok(Math.abs(c.lat + 8.05) < 0.02 && Math.abs(c.lng + 34.90) < 0.02, JSON.stringify(c));
-	assert.equal(medir.centroPrincipal([pts[0], pts[3]]), null, 'sem célula de 2 ruas: sem centro');
+	assert.equal(geo.centroDoSetor([pts[0], pts[3]]), null, 'sem célula de 2 ruas: sem centro');
 });

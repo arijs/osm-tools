@@ -27,6 +27,10 @@
  *     --sem-fuzzy           desliga o degrau fuzzy (Levenshtein dist=1, len≥10)
  *     --sem-exclusao-cluster desliga a exclusividade de cluster entre municípios
  *     --sem-validacao-poligono  desliga a verificação pós-join por polígono municipal
+ *     --sem-filtro-poligono     candidato e âncora fora do município voltam a valer
+ *     --poligono-folga-km=2     folga do filtro para via de divisa
+ *     --setor-km=15         `ok` a mais disso do centro do setor de CEP vira ambiguo (0 desliga)
+ *     --sede-km=60          `ok` a mais disso da sede (só localidade-município) vira ambiguo (0 desliga)
  *     --mun-poly=ARQ        malha municipal alternativa (padrão: ./mun-poly.json)
  *     --validacao-exemplos=30  quantas das piores vão para o relatório
  *     --quiet
@@ -310,7 +314,9 @@ async function loadLocalidades(dneDir) {
 		var p = l.split('@');
 		byId.set(p[0], {
 			loc_nu: p[0], uf: p[1], nome: p[2], sit: p[4], tipo: p[5],
-			sub: p[6] || '', mun: p[8] || ''
+			sub: p[6] || '', mun: p[8] || '',
+			// a localidade é o próprio município (distrito herda `mun` logo abaixo)
+			ehMunicipio: !!p[8]
 		});
 	});
 	// distrito herda o IBGE do município de subordinação
@@ -559,19 +565,24 @@ function fuzzyMidKeys(mid, delIndex) {
 /**
  * Candidatos de um degrau da cascata, já filtrados pela guarda kind-aware.
  * Área (`square`/`park`) só serve para TLO_TX de área.
+ * `aceita(row, idx)`, se vier, é o filtro do polígono do município: o homônimo
+ * de outra cidade nem chega a ser candidato, e o degrau seguinte da cascata
+ * (núcleo, fonético…) ainda pode achar a via da própria cidade.
  */
-function candidatesFor(row, idxs, clusters) {
+function candidatesFor(row, idxs, clusters, aceita) {
 	if (!idxs || !idxs.length) return [];
 	var out = [];
 	for (var i = 0; i < idxs.length; i++) {
 		var c = clusters[idxs[i]];
 		if (!row.ehArea && !c.hasVia) continue;  // Rua não casa com praça/parque puro
+		if (aceita && !aceita(row, idxs[i])) { row.recusadoPoligono = true; continue; }
 		out.push(idxs[i]);
 	}
 	return out;
 }
 
 function cascadeCandidates(row, idx, clusters) {
+	row.recusadoPoligono = false;
 	var core = keys.coreName(row.comTipo);
 	var bare = keys.stripTitulos(core).bare;
 	var mid = keys.stripMidLiga(bare);
@@ -589,7 +600,7 @@ function cascadeCandidates(row, idx, clusters) {
 		['conectores', idx.byMid.get(mid)]
 	];
 	for (var i = 0; i < tries.length; i++) {
-		var cand = candidatesFor(row, tries[i][1], clusters);
+		var cand = candidatesFor(row, tries[i][1], clusters, idx.aceita);
 		if (cand.length) return { regra: tries[i][0], cand: cand };
 	}
 	// Fuzzy dist=1 (len≥10): último recurso de nome; footprint/desempate filtram depois.
@@ -603,7 +614,7 @@ function cascadeCandidates(row, idx, clusters) {
 					for (var k = 0; k < fi.length; k++) fIdxs.push(fi[k]);
 				}
 			}
-			var fCand = candidatesFor(row, fIdxs, clusters);
+			var fCand = candidatesFor(row, fIdxs, clusters, idx.aceita);
 			if (fCand.length) return { regra: 'fuzzy', cand: fCand };
 		}
 	}
@@ -634,6 +645,14 @@ async function run(opts) {
 	var useMaxDistVizinho = opts.semMaxDistVizinho ? false : true;
 	var maxDistVizinhoKm = opts.maxDistVizinhoKm == null ? 5 : opts.maxDistVizinhoKm;
 	var useFuzzy = opts.semFuzzy ? false : true;
+	// O polígono do município do loc_nu filtra candidato e âncora. Folga de 2 km:
+	// medido no join5, ~10 mil das 21,8 mil `ok` fora do polígono estavam a menos
+	// de 2 km da divisa (via de divisa, centróide do cluster do outro lado).
+	var usarPoligono = !opts.semFiltroPoligono && munPoly.usarArquivo(opts.munPoly || null);
+	var folgaPoligonoKm = opts.poligonoFolgaKm == null ? 2 : opts.poligonoFolgaKm;
+	// Os dois critérios da limpeza de produção de 05/12/2026, aplicados na origem.
+	var setorKm = opts.setorKm == null ? 15 : opts.setorKm;
+	var sedeKm = opts.sedeKm == null ? 60 : opts.sedeKm;
 
 	log('DNE  : ' + opts.dneDir);
 	log('OSM  : ' + opts.osmDir);
@@ -675,13 +694,31 @@ async function run(opts) {
 		});
 		if (acc.length) altIdx.set(alt, acc);
 	});
+	// Cluster dentro do município (ou a ≤ folga da divisa)? `null` da malha
+	// (município fora do recorte, ou sem IBGE) é "não sei": aceita.
+	var noMunicipioCache = new Map();
+	var recusadosPoligono = 0;
+	function clusterNoMunicipio(locNu, ci) {
+		var ibge = (localidades.get(locNu) || {}).mun;
+		if (!ibge) return true;
+		var k = ibge + '|' + ci;
+		var v = noMunicipioCache.get(k);
+		if (v !== undefined) return v;
+		var a = clusters[ci].agg;
+		var dentro = munPoly.dentroDoMunicipio(ibge, a.lat, a.lng);
+		v = dentro !== false || munPoly.distanciaDaBordaKm(ibge, a.lat, a.lng) <= folgaPoligonoKm;
+		noMunicipioCache.set(k, v);
+		if (!v) recusadosPoligono++;
+		return v;
+	}
 	var idx = {
 		byName: built.byName, altIdx: altIdx,
 		byCore: derived.byCore, byPhon: derived.byPhon,
 		byTitle: derived.byTitle, byTitlePhon: derived.byTitlePhon,
 		byMid: derived.byMid,
 		fuzzyDel: useFuzzy ? derived.fuzzyDel : null,
-		semFuzzy: !useFuzzy
+		semFuzzy: !useFuzzy,
+		aceita: usarPoligono ? function (row, ci) { return clusterNoMunicipio(row.loc_nu, ci); } : null
 	};
 	log('      clusters=' + clusters.length + ' nomes=' + built.byName.size +
 		' nucleos=' + derived.byCore.size + ' foneticos=' + derived.byPhon.size +
@@ -698,13 +735,16 @@ async function run(opts) {
 		else locsDoNome.set(r.comTipo, new Set([r.loc_nu]));
 	}
 	var pontosPorLoc = new Map();
-	var ancoras = 0;
+	var ancoras = 0, ancorasForaDoMunicipio = 0;
 	locsDoNome.forEach(function (locs, nome) {
 		if (locs.size !== 1) return;
 		var ix = built.byName.get(nome);
 		if (!ix || ix.length !== 1) return;
-		ancoras++;
 		var loc = locs.values().next().value;
+		// Âncora de outra cidade monta a pegada no lugar errado (Recife com as
+		// âncoras do sertão, a capital paulista com células de Mogi e de BH).
+		if (usarPoligono && !clusterNoMunicipio(loc, ix[0])) { ancorasForaDoMunicipio++; return; }
+		ancoras++;
 		var arr = pontosPorLoc.get(loc);
 		if (!arr) pontosPorLoc.set(loc, arr = []);
 		var feats = clusters[ix[0]].feats;
@@ -742,6 +782,7 @@ async function run(opts) {
 		if (pai) { footprints.set(l.loc_nu, pai); herdados++; }
 	});
 	log('      ancoras=' + ancoras + ' footprints=' + footprints.size + ' (herdados=' + herdados + ')'
+		+ (usarPoligono ? ' | fora do município: ' + ancorasForaDoMunicipio : '')
 		+ (ancoraRaioKm > 0
 			? ' | podadas=' + ancorasPodadas + ' pontos em ' + locsPodadas +
 				' localidades (raio=' + ancoraRaioKm + ' km)'
@@ -762,7 +803,11 @@ async function run(opts) {
 			if (semExtract) { r.status = 'sem_extract'; continue; }
 
 			var got = cascadeCandidates(r, idx, clusters);
-			if (!got.cand.length) { r.status = 'sem_nome_osm'; r.motivo = ''; sem++; continue; }
+			if (!got.cand.length) {
+				// o nome existe no OSM, mas só em outra cidade
+				if (r.recusadoPoligono) { r.status = 'ambiguo'; r.motivo = 'fora_do_municipio'; amb++; continue; }
+				r.status = 'sem_nome_osm'; r.motivo = ''; sem++; continue;
+			}
 
 			var fp = footprints.get(r.loc_nu);
 			var dentro = [];
@@ -1153,6 +1198,60 @@ async function run(opts) {
 		}
 		stats.revogados_longe_vizinho = revogadosLonge;
 
+		// ---- Fase 5h: `ok` longe do centro do setor de CEP (critério de produção)
+		// O polígono não vê homônimo na mesma cidade (DF, RJ, SP); o setor de CEP
+		// cobre uma área pequena e vê. Centro = célula de 0,1° mais cheia do setor.
+		function revogar(r, motivo, km) {
+			r.status = 'ambiguo';
+			r.motivo = motivo;
+			r.distKm = km;
+			r.cluster = null;
+			r.regra = '';
+		}
+		var revogadosSetor = 0;
+		if (setorKm > 0) {
+			var porSetor = new Map();
+			for (var hs = 0; hs < rows.length; hs++) {
+				var rs = rows[hs];
+				if (rs.status !== 'ok' || !rs.cluster) continue;
+				var c5s = digitsCep5(rs.cep);
+				if (!c5s) continue;
+				var grupo = porSetor.get(c5s);
+				if (!grupo) porSetor.set(c5s, grupo = []);
+				grupo.push({ lat: rs.cluster.agg.lat, lng: rs.cluster.agg.lng, row: rs });
+			}
+			porSetor.forEach(function (pts) {
+				var cen = geo.centroDoSetor(pts);
+				if (!cen) return;
+				for (var k = 0; k < pts.length; k++) {
+					var km = geo.distKm(cen.lat, cen.lng, pts[k].lat, pts[k].lng);
+					if (km > setorKm) { revogar(pts[k].row, 'longe_do_setor', km); revogadosSetor++; }
+				}
+			});
+			if (revogadosSetor) log('      longe do setor: revogou ' + revogadosSetor + ' (tol=' + setorKm + ' km)');
+		}
+		stats.revogados_longe_setor = revogadosSetor;
+
+		// ---- Fase 5i: `ok` longe da sede do município (critério de produção)
+		// Pega a cidade inteira errada, em que o setor também está errado. Só a
+		// localidade que é o próprio município: distrito de município enorme fica
+		// a centenas de km da sede.
+		var revogadosSede = 0;
+		if (sedeKm > 0) {
+			for (var hd = 0; hd < rows.length; hd++) {
+				var rd = rows[hd];
+				if (rd.status !== 'ok' || !rd.cluster) continue;
+				var locD = localidades.get(rd.loc_nu);
+				if (!locD || !locD.ehMunicipio) continue;
+				var sede = munPoly.centroDoMunicipio(locD.mun);
+				if (!sede) continue;
+				var kmS = geo.distKm(sede.lat, sede.lng, rd.cluster.agg.lat, rd.cluster.agg.lng);
+				if (kmS > sedeKm) { revogar(rd, 'longe_da_sede', kmS); revogadosSede++; }
+			}
+			if (revogadosSede) log('      longe da sede: revogou ' + revogadosSede + ' (tol=' + sedeKm + ' km)');
+		}
+		stats.revogados_longe_sede = revogadosSede;
+
 	// ---- Fase 6: emitir
 	log('[6/6] gravando…');
 	fs.mkdirSync(opts.outDir, { recursive: true });
@@ -1341,6 +1440,11 @@ async function run(opts) {
 		linhas_em_cluster_multi: stats.linhas_em_cluster_multi || 0,
 		revogados_conflito_municipio: stats.revogados_conflito_municipio || 0,
 		revogados_longe_vizinho: stats.revogados_longe_vizinho || 0,
+		revogados_longe_setor: stats.revogados_longe_setor || 0,
+		revogados_longe_sede: stats.revogados_longe_sede || 0,
+		filtro_poligono: usarPoligono
+			? { folga_km: folgaPoligonoKm, pares_recusados: recusadosPoligono, ancoras_fora: ancorasForaDoMunicipio }
+			: null,
 		bairros_com_bbox: bairroAgg.size,
 		validacao_poligono: validacao
 	};
@@ -1491,6 +1595,10 @@ function parseCli(argv) {
 		else if (a === '--sem-fuzzy') o.semFuzzy = true;
 		else if (a === '--sem-exclusao-cluster') o.semExclusaoCluster = true;
 		else if (a === '--sem-validacao-poligono') o.semValidacaoPoligono = true;
+		else if (a === '--sem-filtro-poligono') o.semFiltroPoligono = true;
+		else if (a.indexOf('--poligono-folga-km=') === 0) o.poligonoFolgaKm = Number(a.slice(20));
+		else if (a.indexOf('--setor-km=') === 0) o.setorKm = Number(a.slice(11));
+		else if (a.indexOf('--sede-km=') === 0) o.sedeKm = Number(a.slice(10));
 		else if (a.indexOf('--mun-poly=') === 0) o.munPoly = a.slice(11);
 		else if (a.indexOf('--validacao-exemplos=') === 0) o.validacaoExemplos = Number(a.slice(21));
 		else if (a === '--quiet') o.quiet = true;

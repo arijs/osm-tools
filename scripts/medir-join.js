@@ -29,29 +29,6 @@ var mun = require('../mun-poly');
 var UFS = ['AC', 'AL', 'AM', 'AP', 'BA', 'CE', 'DF', 'ES', 'GO', 'MA', 'MG', 'MS', 'MT', 'PA',
 	'PB', 'PE', 'PI', 'PR', 'RJ', 'RN', 'RO', 'RR', 'RS', 'SC', 'SE', 'SP', 'TO'];
 
-/**
- * Centro do setor como na limpeza de produção: células de 0,1° (ROUND(lat,1),
- * ROUND(lng,1)), a mais cheia com pelo menos 2 ruas, e a média dela. Sem célula
- * de 2 ruas, `null` (nada é marcado).
- */
-function centroPrincipal(pts) {
-	var cel = new Map(), melhor = null;
-	for (var i = 0; i < pts.length; i++) {
-		var k = round1(pts[i].lat) + ',' + round1(pts[i].lng);
-		var c = cel.get(k);
-		if (!c) cel.set(k, c = { n: 0, sLat: 0, sLng: 0 });
-		c.n++; c.sLat += pts[i].lat; c.sLng += pts[i].lng;
-		if (!melhor || c.n > melhor.n) melhor = c;
-	}
-	if (!melhor || melhor.n < 2) return null;
-	return { lat: melhor.sLat / melhor.n, lng: melhor.sLng / melhor.n };
-}
-
-/** ROUND(x, 1) do MySQL: metade para longe do zero. */
-function round1(v) {
-	return Math.sign(v) * Math.round(Math.abs(v) * 10) / 10;
-}
-
 /** loc_nu que são o próprio município (LOG_LOCALIDADE com código IBGE preenchido). */
 function municipiosDoDne(dneDir) {
 	var set = new Set();
@@ -88,7 +65,7 @@ function medirLinhas(rows, opts) {
 		if (a) a.push(r); else porSetor.set(k, [r]);
 	});
 	porSetor.forEach(function (pts) {
-		var c = centroPrincipal(pts);
+		var c = geo.centroDoSetor(pts);
 		pts.forEach(function (r) { r.kmSetor = c ? geo.distKm(c.lat, c.lng, r.lat, r.lng) : 0; });
 	});
 	var ponto = new Map();
@@ -189,7 +166,7 @@ async function main() {
 	if (o.out) fs.writeFileSync(o.out, JSON.stringify(saida, null, 2), 'utf8');
 }
 
-module.exports = { centroPrincipal: centroPrincipal, medirLinhas: medirLinhas, parseCli: parseCli };
+module.exports = { medirLinhas: medirLinhas, parseCli: parseCli };
 
 if (require.main === module) {
 	main().catch(function (e) { process.stderr.write(String(e && e.stack || e) + '\n'); process.exit(2); });

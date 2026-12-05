@@ -216,7 +216,33 @@ function distKm(lat1, lng1, lat2, lng2) {
 	return Math.sqrt(dLat * dLat + dLng * dLng);
 }
 
+/**
+ * Centro do setor de CEP (5 dígitos) como na limpeza de produção de 05/12/2026
+ * (ddsoft-online, docs/changelog/2026-12-05-limpeza-dos-pontos-do-dne.md):
+ * células de 0,1° (ROUND(lat,1), ROUND(lng,1)), a mais cheia com pelo menos 2
+ * ruas, e a média dela. Sem célula de 2 ruas, `null` (nada é marcado).
+ * @param {{lat:number,lng:number}[]} pts
+ */
+function centroDoSetor(pts) {
+	var cel = new Map(), melhor = null;
+	for (var i = 0; i < pts.length; i++) {
+		var k = round1(pts[i].lat) + ',' + round1(pts[i].lng);
+		var c = cel.get(k);
+		if (!c) cel.set(k, c = { n: 0, sLat: 0, sLng: 0 });
+		c.n++; c.sLat += pts[i].lat; c.sLng += pts[i].lng;
+		if (!melhor || c.n > melhor.n) melhor = c;
+	}
+	if (!melhor || melhor.n < 2) return null;
+	return { lat: melhor.sLat / melhor.n, lng: melhor.sLng / melhor.n };
+}
+
+/** ROUND(x, 1) do MySQL: metade para longe do zero. */
+function round1(v) {
+	return Math.sign(v) * Math.round(Math.abs(v) * 10) / 10;
+}
+
 module.exports = {
+	centroDoSetor: centroDoSetor,
 	clusterFeatures: clusterFeatures,
 	aggregate: aggregate,
 	buildFootprint: buildFootprint,
